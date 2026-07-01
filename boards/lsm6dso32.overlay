@@ -1,5 +1,13 @@
 #include <zephyr/dt-bindings/sensor/lsm6dso.h>
 
+&lsm6ds3tr_c {
+    status = "disabled";
+};
+
+&uart0 {
+    status = "disabled";
+};
+
 &xiao_spi {
     status = "okay";
 
@@ -8,7 +16,7 @@
     lsm6dso32: lsm6dso32@0 {
         compatible = "st,lsm6dso32";
         reg = <0>;
-        spi-max-frequency = <8000000>;
+        spi-max-frequency = <1000000>;
         status = "okay";
 
         accel-pm = <LSM6DSO_DT_XL_HP_MODE>;

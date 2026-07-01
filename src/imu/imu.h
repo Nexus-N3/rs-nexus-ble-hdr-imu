@@ -8,6 +8,13 @@
 #define IMU_OUTPUT_RATE_HZ         (IMU_RAW_READ_RATE_HZ / IMU_AVERAGING_FACTOR)
 #define IMU_BATCH_SAMPLE_COUNT     100u
 
+/*
+ * One accelerometer output sample.
+ *
+ * Units:
+ *   x, y, z    = mg
+ *   magnitude = sqrt(x*x + y*y + z*z), in mg
+ */
 struct imu_accel_sample {
     int16_t x;
     int16_t y;
@@ -26,18 +33,29 @@ enum imu_stream_channel {
 int imu_init(void);
 
 /*
- * Read one raw accelerometer sample from the sensor.
+ * Read one accelerometer sample through the Zephyr sensor API.
  *
- * This corresponds to one SPI read of OUTX/OUTY/OUTZ in the Arduino sketch.
+ * The driver returns acceleration in m/s^2. This function converts the
+ * values to mg and computes the vector magnitude in mg.
+ *
+ * Returns:
+ *   0        on success
+ *   -EINVAL  if out is NULL
+ *   -errno   if the sensor fetch/read fails
  */
-int imu_read_raw_xyz(int16_t *x, int16_t *y, int16_t *z);
+int imu_read_accel_sample(struct imu_accel_sample *out);
 
 /*
- * Push one raw read into the averaging accumulator.
+ * Push one accelerometer read into the averaging accumulator.
+ *
+ * This preserves the Arduino sketch structure:
+ *   - read at IMU_RAW_READ_RATE_HZ
+ *   - average IMU_AVERAGING_FACTOR reads
+ *   - produce one output sample at IMU_OUTPUT_RATE_HZ
  *
  * Returns:
  *   1 if a new averaged output sample was produced
- *   0 if more raw reads are still needed
+ *   0 if more reads are still needed
  *  <0 on error
  */
 int imu_poll_accel_sample(struct imu_accel_sample *out);

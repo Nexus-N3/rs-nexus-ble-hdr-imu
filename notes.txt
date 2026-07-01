@@ -1,0 +1,11 @@
+
+
+open a serial to see sensor logs:
+picocom -b 115200 /dev/ttyACM0
+
+for the wiring we need to disable this as it interferes with the chip select
+&uart0 {
+    status = "disabled";
+};
+
+BLE output is about 20 Hz, but each BLE output carries 100 high-rate samples.
