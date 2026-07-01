@@ -27,10 +27,32 @@ static const struct device *const imu_dev = DEVICE_DT_GET(IMU_NODE);
 
 // helpers
 
-static int rs_sensor_value_to_milli(const struct sensor_value *val)
+static int32_t sensor_value_to_mg(const struct sensor_value *val)
 {
-    // sensor_value is a zephr convention for representing a value as val1 + val2 * 10^(-6)
-    return (int)((int64_t)val->val1 * 1000 + val->val2 / 1000);
+    int64_t milli_ms2;
+    int64_t mg;
+
+    /*
+     * sensor_value = val1 + val2 / 1,000,000
+     * Convert to milli m/s^2 first.
+     */
+    milli_ms2 = ((int64_t)val->val1 * 1000) + ((int64_t)val->val2 / 1000);
+
+    /*
+     * 1 g ~= 9.807 m/s^2
+     * 1000 mg ~= 9807 milli m/s^2
+     */
+    mg = milli_ms2 * 1000 / 9807;
+
+    if (mg > INT32_MAX) {
+        return INT32_MAX;
+    }
+
+    if (mg < INT32_MIN) {
+        return INT32_MIN;
+    }
+
+    return (int32_t)mg;
 }
 
 
@@ -95,9 +117,6 @@ int imu_init(void)
 int imu_read_accel_sample(struct imu_accel_sample *out)
 {
     struct sensor_value accel[3];
-    int32_t x_milli_ms2;
-    int32_t y_milli_ms2;
-    int32_t z_milli_ms2;
     int32_t x_mg;
     int32_t y_mg;
     int32_t z_mg;
@@ -145,13 +164,22 @@ int imu_read_accel_sample(struct imu_accel_sample *out)
      * Approx:
      *   mg = milli_m_s2 * 1000 / 9807
      */
-    x_milli_ms2 = rs_sensor_value_to_milli(&accel[0]);
-    y_milli_ms2 = rs_sensor_value_to_milli(&accel[1]);
-    z_milli_ms2 = rs_sensor_value_to_milli(&accel[2]);
+    x_mg = sensor_value_to_mg(&accel[0]);
+    y_mg = sensor_value_to_mg(&accel[1]);
+    z_mg = sensor_value_to_mg(&accel[2]);
 
-    x_mg = x_milli_ms2 * 1000 / 9807;
-    y_mg = y_milli_ms2 * 1000 / 9807;
-    z_mg = z_milli_ms2 * 1000 / 9807;
+    static uint32_t debug_count;
+
+    debug_count++;
+
+    if ((debug_count % 100U) == 0U) {
+        LOG_INF("accel raw sensor_value: "
+                "x=%d.%06d y=%d.%06d z=%d.%06d -> mg x=%d y=%d z=%d",
+                accel[0].val1, accel[0].val2,
+                accel[1].val1, accel[1].val2,
+                accel[2].val1, accel[2].val2,
+                x_mg, y_mg, z_mg);
+    }
 
     /*
      * Step 5:
