@@ -16,34 +16,14 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 #define PACKET_VALUE_COUNT      (PACKET_SAMPLE_COUNT * VALUES_PER_SAMPLE)
 #define PACKET_BYTE_COUNT       (PACKET_VALUE_COUNT * sizeof(int16_t))
 
+#define RATE_LOG_INTERVAL_MS 5000U
+
 static struct imu_accel_sample sample_buffer[PACKET_SAMPLE_COUNT];
 static int16_t sample_packet[PACKET_VALUE_COUNT];
 
 static void emit_packet(uint32_t packet_count)
 {
-    const uint8_t *payload = (const uint8_t *)sample_packet;
-    size_t payload_len = sizeof(sample_packet);
-
-    /*
-     * Output send goes here later.
-     *
-     * Example:
-     * sensor_output_send(payload, payload_len);
-     */
-
-    ARG_UNUSED(payload);
-    ARG_UNUSED(payload_len);
-
-    if ((packet_count <= 5U) || ((packet_count % 20U) == 0U)) {
-        LOG_INF("Packet ready: packet=%u samples=%u bytes=%u first=[%d,%d,%d,%d]",
-                packet_count,
-                PACKET_SAMPLE_COUNT,
-                PACKET_BYTE_COUNT,
-                sample_packet[0],
-                sample_packet[1],
-                sample_packet[2],
-                sample_packet[3]);
-    }
+    ARG_UNUSED(packet_count);
 }
 
 int main(void)
@@ -55,15 +35,19 @@ int main(void)
 
     uint16_t packet_sample_index = 0;
 
-    uint32_t raw_poll_count = 0;
+    uint32_t raw_read_count = 0;
     uint32_t output_sample_count = 0;
     uint32_t packet_count = 0;
-    uint32_t missed_timing_count = 0;
+    uint32_t packet_rate_count = 0;
+    uint32_t timing_overrun_count = 0;
+    uint32_t pack_error_count = 0;
 
     int64_t last_rate_log_ms;
 
     uint32_t cycles_per_sec;
     uint32_t raw_period_cycles;
+    uint32_t raw_period_remainder;
+    uint32_t raw_period_accumulator = 0;
     uint32_t next_cycle;
 
     LOG_INF("RS Nexus N3 HDR Dot streaming test starting");
@@ -80,6 +64,7 @@ int main(void)
 
     cycles_per_sec = sys_clock_hw_cycles_per_sec();
     raw_period_cycles = cycles_per_sec / RAW_READ_HZ;
+    raw_period_remainder = cycles_per_sec % RAW_READ_HZ;
 
     LOG_INF("Target raw poll rate: %u Hz", RAW_READ_HZ);
     LOG_INF("Averaging factor: %u", IMU_AVERAGING_FACTOR);
@@ -101,7 +86,7 @@ int main(void)
             continue;
         }
 
-        raw_poll_count++;
+        raw_read_count++;
 
         /*
          * imu_poll_accel_sample() returns:
@@ -126,11 +111,10 @@ int main(void)
                 );
 
                 if (packed_words != PACKET_VALUE_COUNT) {
-                    LOG_ERR("imu_pack_samples failed: words=%u expected=%u",
-                            packed_words,
-                            PACKET_VALUE_COUNT);
+                    pack_error_count++;
                 } else {
                     packet_count++;
+                    packet_rate_count++;
                     emit_packet(packet_count);
                 }
 
@@ -138,30 +122,55 @@ int main(void)
             }
         }
 
-        int64_t now_ms = k_uptime_get();
-        if ((now_ms - last_rate_log_ms) >= 1000) {
-            LOG_INF("Rates: raw_polls=%u/sec output=%u/sec packets=%u/sec missed=%u",
-                    raw_poll_count,
-                    output_sample_count,
-                    packet_count,
-                    missed_timing_count);
+        uint32_t elapsed_ms;
 
-            raw_poll_count = 0;
+        int64_t now_ms = k_uptime_get();
+
+        if ((now_ms - last_rate_log_ms) >= RATE_LOG_INTERVAL_MS) {
+            elapsed_ms = (uint32_t)(now_ms - last_rate_log_ms);
+
+            LOG_INF("Rates: raw_reads=%u/sec output=%u/sec packets=%u/sec overruns=%u pack_errors=%u total_packets=%u",
+                    (raw_read_count * 1000U) / elapsed_ms,
+                    (output_sample_count * 1000U) / elapsed_ms,
+                    (packet_rate_count * 1000U) / elapsed_ms,
+                    timing_overrun_count,
+                    pack_error_count,
+                    packet_count);
+
+            raw_read_count = 0;
             output_sample_count = 0;
-            packet_count = 0;
-            missed_timing_count = 0;
+            packet_rate_count = 0;
+            timing_overrun_count = 0;
+            pack_error_count = 0;
             last_rate_log_ms = now_ms;
         }
 
-        next_cycle += raw_period_cycles;
+        uint32_t period_cycles_this_loop;
+        uint32_t now_cycle;
 
-        while ((int32_t)(k_cycle_get_32() - next_cycle) < 0) {
-           k_yield();
+        period_cycles_this_loop = raw_period_cycles;
+
+        raw_period_accumulator += raw_period_remainder;
+
+        if (raw_period_accumulator >= RAW_READ_HZ) {
+            period_cycles_this_loop++;
+            raw_period_accumulator -= RAW_READ_HZ;
         }
 
-        if ((int32_t)(k_cycle_get_32() - next_cycle) > (int32_t)raw_period_cycles) {
-            missed_timing_count++;
-            next_cycle = k_cycle_get_32();
+        next_cycle += period_cycles_this_loop;
+
+        while ((int32_t)(k_cycle_get_32() - next_cycle) < 0) {
+            /*
+            * Tight timing test: no yield.
+            */
+        }
+
+        now_cycle = k_cycle_get_32();
+
+        if ((int32_t)(now_cycle - next_cycle) > (int32_t)period_cycles_this_loop) {
+            timing_overrun_count++;
+            next_cycle = now_cycle;
+            raw_period_accumulator = 0;
         }
     }
 

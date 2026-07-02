@@ -13,6 +13,7 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/drivers/spi.h>
 
 LOG_MODULE_REGISTER(imu, LOG_LEVEL_INF);
 
@@ -25,45 +26,23 @@ LOG_MODULE_REGISTER(imu, LOG_LEVEL_INF);
 //get the Zephyr device object for the IMU sensor
 static const struct device *const imu_dev = DEVICE_DT_GET(IMU_NODE);
 
+#define LSM6DSO32_REG_OUTX_L_A          0x28
+#define LSM6DSO32_SPI_READ              0x80
+
+/*
+ * Current devicetree config uses accel-range = <LSM6DSO_DT_FS_4G>.
+ * LSM6DSO32 4g sensitivity is 0.122 mg/LSB.
+ */
+#define LSM6DSO32_ACCEL_MG_PER_LSB_NUM  122
+#define LSM6DSO32_ACCEL_MG_PER_LSB_DEN  1000
+
+static const struct spi_dt_spec imu_spi = SPI_DT_SPEC_GET(
+    IMU_NODE,
+    SPI_WORD_SET(8) | SPI_TRANSFER_MSB,
+    0
+);
+
 // helpers
-
-static int32_t sensor_value_to_mg(const struct sensor_value *val)
-{
-    /*
-     * rs_sensor_value_to_milli() gives milli-m/s^2.
-     *
-     *   1 g  = 9.80665 m/s^2
-     *   1 g  = 1000 mg
-     *
-     * Approx:
-     *   mg = milli_m_s2 * 1000 / 9807
-    */
-    int64_t milli_ms2;
-    int64_t mg;
-
-    /*
-     * sensor_value = val1 + val2 / 1,000,000
-     * Convert to milli m/s^2 first.
-     */
-    milli_ms2 = ((int64_t)val->val1 * 1000) + ((int64_t)val->val2 / 1000);
-
-    /*
-     * 1 g ~= 9.807 m/s^2
-     * 1000 mg ~= 9807 milli m/s^2
-     */
-    mg = milli_ms2 * 1000 / 9807;
-
-    if (mg > INT32_MAX) {
-        return INT32_MAX;
-    }
-
-    if (mg < INT32_MIN) {
-        return INT32_MIN;
-    }
-
-    return (int32_t)mg;
-}
-
 
 static int16_t clamp_i16(int32_t value)
 {
@@ -125,6 +104,25 @@ static int16_t compute_magnitude_i16(int32_t x, int32_t y, int32_t z)
     return clamp_i16((int32_t)mag_mg);
 }
 
+static int16_t accel_raw_to_mg(int16_t raw)
+{
+    int32_t mg;
+
+    mg = (int32_t)raw * LSM6DSO32_ACCEL_MG_PER_LSB_NUM;
+
+    if (mg >= 0) {
+        mg += LSM6DSO32_ACCEL_MG_PER_LSB_DEN / 2;
+    } else {
+        mg -= LSM6DSO32_ACCEL_MG_PER_LSB_DEN / 2;
+    }
+
+    mg /= LSM6DSO32_ACCEL_MG_PER_LSB_DEN;
+
+    return clamp_i16(mg);
+}
+
+//end of helpers
+
 int imu_init(void)
 {
     if (!device_is_ready(imu_dev)) {
@@ -137,45 +135,89 @@ int imu_init(void)
     return 0;
 }
 
-
-int imu_read_axes_sample(struct imu_axes_sample *out)
+static int imu_fast_read_raw_sample(struct imu_axes_sample *out)
 {
-    struct sensor_value accel[3];
-    int32_t x_mg;
-    int32_t y_mg;
-    int32_t z_mg;
     int ret;
 
-    if (!out) {
+    uint8_t tx_buf_data[7] = {
+        LSM6DSO32_SPI_READ | LSM6DSO32_REG_OUTX_L_A,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+    };
+
+    uint8_t rx_buf_data[7] = {0};
+
+    const struct spi_buf tx_buf = {
+        .buf = tx_buf_data,
+        .len = sizeof(tx_buf_data),
+    };
+
+    const struct spi_buf rx_buf = {
+        .buf = rx_buf_data,
+        .len = sizeof(rx_buf_data),
+    };
+
+    const struct spi_buf_set tx = {
+        .buffers = &tx_buf,
+        .count = 1,
+    };
+
+    const struct spi_buf_set rx = {
+        .buffers = &rx_buf,
+        .count = 1,
+    };
+
+    if (out == NULL) {
         return -EINVAL;
     }
 
+    if (!spi_is_ready_dt(&imu_spi)) {
+        return -ENODEV;
+    }
 
-    ret = sensor_sample_fetch(imu_dev);
+    ret = spi_transceive_dt(&imu_spi, &tx, &rx);
     if (ret != 0) {
-        LOG_WRN("sensor_sample_fetch failed: %d", ret);
         return ret;
     }
 
-    ret = sensor_channel_get(imu_dev, SENSOR_CHAN_ACCEL_XYZ, accel);
-    if (ret != 0) {
-        LOG_WRN("sensor_channel_get accel failed: %d", ret);
-        return ret;
-    }
+    out->x = (int16_t)((uint16_t)rx_buf_data[1] |
+                       ((uint16_t)rx_buf_data[2] << 8));
 
-    /*
-     * Convert each Zephyr accel value from m/s^2 to mg.
-    */
-    x_mg = sensor_value_to_mg(&accel[0]);
-    y_mg = sensor_value_to_mg(&accel[1]);
-    z_mg = sensor_value_to_mg(&accel[2]);
+    out->y = (int16_t)((uint16_t)rx_buf_data[3] |
+                       ((uint16_t)rx_buf_data[4] << 8));
 
-    out->x = clamp_i16(x_mg);
-    out->y = clamp_i16(y_mg);
-    out->z = clamp_i16(z_mg);
+    out->z = (int16_t)((uint16_t)rx_buf_data[5] |
+                       ((uint16_t)rx_buf_data[6] << 8));
 
     return 0;
 }
+
+int imu_read_axes_sample(struct imu_axes_sample *out)
+{
+    int ret;
+    struct imu_axes_sample raw;
+
+    if (out == NULL) {
+        return -EINVAL;
+    }
+
+    ret = imu_fast_read_raw_sample(&raw);
+    if (ret != 0) {
+        return ret;
+    }
+
+    out->x = accel_raw_to_mg(raw.x);
+    out->y = accel_raw_to_mg(raw.y);
+    out->z = accel_raw_to_mg(raw.z);
+
+    return 0;
+}
+
+
 
 /*
     call imu_read_accel_sample()

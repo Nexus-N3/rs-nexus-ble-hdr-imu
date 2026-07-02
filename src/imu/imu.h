@@ -44,7 +44,6 @@ int imu_init(void);
  */
 int imu_read_axes_sample(struct imu_axes_sample *out);
 
-int imu_fast_read_raw_sample(struct imu_accel_sample *out);
 
 /*
  * Push one accelerometer read into the averaging accumulator.
