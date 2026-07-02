@@ -4,17 +4,16 @@
 #include <stddef.h>
 
 #define IMU_RAW_READ_RATE_HZ       6144u
-#define IMU_AVERAGING_FACTOR       3u
+#define IMU_AVERAGING_FACTOR       3
 #define IMU_OUTPUT_RATE_HZ         (IMU_RAW_READ_RATE_HZ / IMU_AVERAGING_FACTOR)
 #define IMU_BATCH_SAMPLE_COUNT     100u
 
-/*
- * One accelerometer output sample.
- *
- * Units:
- *   x, y, z    = mg
- *   magnitude = sqrt(x*x + y*y + z*z), in mg
- */
+struct imu_axes_sample {
+    int16_t x;
+    int16_t y;
+    int16_t z;
+};
+
 struct imu_accel_sample {
     int16_t x;
     int16_t y;
@@ -43,7 +42,9 @@ int imu_init(void);
  *   -EINVAL  if out is NULL
  *   -errno   if the sensor fetch/read fails
  */
-int imu_read_accel_sample(struct imu_accel_sample *out);
+int imu_read_axes_sample(struct imu_axes_sample *out);
+
+int imu_fast_read_raw_sample(struct imu_accel_sample *out);
 
 /*
  * Push one accelerometer read into the averaging accumulator.

@@ -4,7 +4,6 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(rs_nexus_ble_imu)
 
 target_include_directories(app PRIVATE
-    include
     src/imu
     src/led
     src/util
