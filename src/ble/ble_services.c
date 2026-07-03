@@ -38,6 +38,7 @@ static const struct bt_le_conn_param preferred_conn_param = {
 static struct bt_gatt_exchange_params mtu_exchange_params;
 static struct k_work_delayable adv_restart_work;
 
+// these are defined in prj.conf
 #if defined(CONFIG_BT_USER_PHY_UPDATE)
 static const struct bt_conn_le_phy_param preferred_phy = {
     .options = BT_CONN_LE_PHY_OPT_NONE,
