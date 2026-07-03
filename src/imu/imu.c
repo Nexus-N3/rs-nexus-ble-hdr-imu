@@ -275,31 +275,51 @@ int imu_poll_accel_sample(struct imu_accel_sample *out)
     return 1;
 }
 
-size_t imu_pack_samples(const struct imu_accel_sample *samples,
-                        size_t sample_count,
-                        enum imu_stream_channel channel,
-                        int16_t *out_words,
-                        size_t out_word_capacity)
+size_t imu_values_per_sample(enum imu_stream_mode mode)
 {
-    size_t words_per_sample;
-
-    if (!samples || !out_words) {
-        return 0;
-    }
-
-    switch (channel) {
+    switch (mode) {
     case IMU_STREAM_ALL:
-        words_per_sample = 4;
-        break;
-
+        return 4;
+    case IMU_STREAM_XYZ:
+        return 3;
     case IMU_STREAM_MAG:
     case IMU_STREAM_X:
     case IMU_STREAM_Y:
     case IMU_STREAM_Z:
-        words_per_sample = 1;
-        break;
-
+        return 1;
     default:
+        return 0;
+    }
+}
+
+size_t imu_bytes_per_sample(enum imu_stream_mode mode)
+{
+    size_t values_per_sample = imu_values_per_sample(mode);
+
+    return values_per_sample * sizeof(int16_t);
+}
+
+size_t imu_samples_per_packet(enum imu_stream_mode mode,
+                              size_t max_payload_bytes)
+{
+    size_t bytes_per_sample = imu_bytes_per_sample(mode);
+
+    if (bytes_per_sample == 0U) {
+        return 0;
+    }
+
+    return max_payload_bytes / bytes_per_sample;
+}
+
+size_t imu_pack_samples(const struct imu_accel_sample *samples,
+                        size_t sample_count,
+                        enum imu_stream_mode mode,
+                        int16_t *out_words,
+                        size_t out_word_capacity)
+{
+    size_t words_per_sample = imu_values_per_sample(mode);
+
+    if (!samples || !out_words || words_per_sample == 0U) {
         return 0;
     }
 
@@ -308,12 +328,18 @@ size_t imu_pack_samples(const struct imu_accel_sample *samples,
     }
 
     for (size_t i = 0; i < sample_count; i++) {
-        switch (channel) {
+        switch (mode) {
         case IMU_STREAM_ALL:
             out_words[i * 4 + 0] = samples[i].x;
             out_words[i * 4 + 1] = samples[i].y;
             out_words[i * 4 + 2] = samples[i].z;
             out_words[i * 4 + 3] = samples[i].magnitude;
+            break;
+
+        case IMU_STREAM_XYZ:
+            out_words[i * 3 + 0] = samples[i].x;
+            out_words[i * 3 + 1] = samples[i].y;
+            out_words[i * 3 + 2] = samples[i].z;
             break;
 
         case IMU_STREAM_MAG:

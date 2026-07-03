@@ -9,9 +9,3 @@ for the wiring we need to disable this as it interferes with the chip select
 };
 
 BLE output is about 20 Hz, but each BLE output carries 100 high-rate samples.
-
-Add a fast direct SPI burst read path:
-imu_fast_read_raw_accel()
-
-Use that inside the 6144 Hz loop instead of:
-imu_read_accel_sample()

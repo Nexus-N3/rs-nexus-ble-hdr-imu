@@ -21,12 +21,13 @@ struct imu_accel_sample {
     int16_t magnitude;
 };
 
-enum imu_stream_channel {
+enum imu_stream_mode {
     IMU_STREAM_ALL = 0x01,
     IMU_STREAM_MAG = 0x02,
     IMU_STREAM_X   = 0x03,
     IMU_STREAM_Y   = 0x04,
     IMU_STREAM_Z   = 0x05,
+    IMU_STREAM_XYZ = 0x06,
 };
 
 int imu_init(void);
@@ -69,10 +70,18 @@ int imu_poll_accel_sample(struct imu_accel_sample *out);
  * IMU_STREAM_MAG produces:
  *   mag0, mag1, mag2, ...
  *
+ * IMU_STREAM_XYZ produces:
+ *   x0, y0, z0, x1, y1, z1, ...
+ *
  * Same for X/Y/Z.
  */
+size_t imu_values_per_sample(enum imu_stream_mode mode);
+size_t imu_bytes_per_sample(enum imu_stream_mode mode);
+size_t imu_samples_per_packet(enum imu_stream_mode mode,
+                              size_t max_payload_bytes);
+
 size_t imu_pack_samples(const struct imu_accel_sample *samples,
                         size_t sample_count,
-                        enum imu_stream_channel channel,
+                        enum imu_stream_mode mode,
                         int16_t *out_words,
                         size_t out_word_capacity);
