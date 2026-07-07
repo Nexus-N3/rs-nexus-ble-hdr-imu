@@ -73,47 +73,72 @@ def read_u32_le(data, offset):
     return struct.unpack_from("<I", data, offset)[0]
 
 
+def parse_status_payload(data: bytes) -> dict[str, int]:
+    if len(data) != 28:
+        raise ValueError(f"status payload size {len(data)} is unexpected")
+
+    return {
+        "packets_sent": int(read_u32_le(data, 8)),
+        "packets_dropped": int(read_u32_le(data, 12)),
+        "imu_read_failures": int(read_u32_le(data, 16)),
+        "notify_failures": int(read_u32_le(data, 20)),
+        "queue_overruns": int(read_u32_le(data, 24)),
+    }
+
+
 async def read_status(client, label):
     data = await client.read_gatt_char(DEVICE_STATUS_UUID)
 
-    if len(data) != 28:
-        print(f"{label} status: unexpected size {len(data)} bytes: {data.hex(' ')}")
+    try:
+        status = parse_status_payload(data)
+    except ValueError as exc:
+        print(f"{label} status: {exc}: {data.hex(' ')}")
         return None
-
-    packets_sent = read_u32_le(data, 8)
-    packets_dropped = read_u32_le(data, 12)
 
     print(
         f"{label} status: "
-        f"packets_sent={packets_sent} "
-        f"packets_dropped={packets_dropped} "
+        f"packets_sent={status['packets_sent']} "
+        f"packets_dropped={status['packets_dropped']} "
+        f"imu_read_failures={status['imu_read_failures']} "
+        f"notify_failures={status['notify_failures']} "
+        f"queue_overruns={status['queue_overruns']} "
         f"raw={data.hex(' ')}"
     )
 
     return {
-        "packets_sent": packets_sent,
-        "packets_dropped": packets_dropped,
+        **status,
         "raw": data,
     }
 
 
-def parse_samples(data: bytes, mode: StreamMode):
+def parse_notification_payload(data: bytes, mode: StreamMode) -> tuple[int, list[list[int]]]:
+    if len(data) < 4:
+        raise ValueError(f"payload size {len(data)} is too short for timestamp header")
+
+    timestamp_us = struct.unpack_from("<I", data, 0)[0]
+    sample_bytes = data[4:]
+
     values_per_sample = MODE_VALUES_PER_SAMPLE[mode]
     bytes_per_sample = values_per_sample * 2
 
-    if len(data) % bytes_per_sample != 0:
+    if len(sample_bytes) % bytes_per_sample != 0:
         raise ValueError(
-            f"payload size {len(data)} is not divisible by "
+            f"sample payload size {len(sample_bytes)} is not divisible by "
             f"bytes_per_sample={bytes_per_sample}"
         )
 
-    value_count = len(data) // 2
-    values = struct.unpack_from(f"<{value_count}h", data)
+    value_count = len(sample_bytes) // 2
+    values = struct.unpack_from(f"<{value_count}h", sample_bytes)
 
     samples = []
     for i in range(0, value_count, values_per_sample):
-        samples.append(values[i:i + values_per_sample])
+        samples.append(list(values[i:i + values_per_sample]))
 
+    return timestamp_us, samples
+
+
+def parse_samples(data: bytes, mode: StreamMode):
+    _, samples = parse_notification_payload(data, mode)
     return samples
 
 
@@ -137,7 +162,7 @@ def handle_packet(sender, data: bytearray):
     byte_count += len(data)
 
     try:
-        samples = parse_samples(bytes(data), selected_mode)
+        timestamp_us, samples = parse_notification_payload(bytes(data), selected_mode)
     except ValueError as exc:
         print(f"bad packet: {exc}")
         return
@@ -162,6 +187,7 @@ def handle_packet(sender, data: bytearray):
             f"bytes={byte_rate:8.1f}/s "
             f"payload={len(data):3d} B "
             f"samples_per_notif={len(samples):3d} "
+            f"timestamp_us={timestamp_us} "
             f"first={dict(zip(labels, first)) if first else None} "
             f"total_samples={sample_count}"
         )

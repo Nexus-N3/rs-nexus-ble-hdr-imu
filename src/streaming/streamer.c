@@ -4,7 +4,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-
+#include <string.h>
+#include "timebase.h"
+#include <zephyr/sys/byteorder.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 
@@ -21,6 +23,7 @@ LOG_MODULE_REGISTER(streamer, LOG_LEVEL_INF);
 #define ACQ_THREAD_PRIORITY          0
 #define PROCESS_THREAD_PRIORITY      1
 #define ACQ_RING_CAPACITY            1024U
+#define BLE_TIMESTAMP_HEADER_BYTES   4U
 
 struct acquisition_stats {
     uint32_t raw_reads;
@@ -32,6 +35,7 @@ struct acquisition_stats {
 
 struct streamer_runtime {
     struct streamer_config config;
+    uint32_t batch_start_timestamp_us;
     size_t values_per_sample;
     size_t bytes_per_sample;
     size_t samples_per_notification;
@@ -162,6 +166,7 @@ static void reset_ring_state(void)
     acquisition_ring_write_index = 0U;
     acquisition_ring_read_index = 0U;
     runtime.packet_sample_index = 0U;
+    runtime.batch_start_timestamp_us = 0U;
     irq_unlock(key);
 
     k_sem_reset(&acquisition_sem);
@@ -170,8 +175,16 @@ static void reset_ring_state(void)
 static int validate_stream_mode(enum imu_stream_mode stream_mode, size_t max_payload_bytes)
 {
     size_t values_per_sample = imu_values_per_sample(stream_mode);
-    size_t samples_per_notification =
-        imu_samples_per_packet(stream_mode, max_payload_bytes);
+    size_t sample_payload_bytes;
+    size_t samples_per_notification;
+
+    if (max_payload_bytes <= BLE_TIMESTAMP_HEADER_BYTES) {
+        return -EINVAL;
+    }
+
+    sample_payload_bytes = max_payload_bytes - BLE_TIMESTAMP_HEADER_BYTES;
+    samples_per_notification =
+        imu_samples_per_packet(stream_mode, sample_payload_bytes);
 
     if ((values_per_sample == 0U) || (samples_per_notification == 0U)) {
         return -EINVAL;
@@ -195,7 +208,10 @@ static void apply_stream_mode(enum imu_stream_mode stream_mode)
     runtime.values_per_sample = imu_values_per_sample(stream_mode);
     runtime.bytes_per_sample = imu_bytes_per_sample(stream_mode);
     runtime.samples_per_notification =
-        imu_samples_per_packet(stream_mode, runtime.config.max_payload_bytes);
+        imu_samples_per_packet(
+            stream_mode,
+            runtime.config.max_payload_bytes - BLE_TIMESTAMP_HEADER_BYTES
+        );
 }
 
 static void acquisition_thread_entry(void *arg1, void *arg2, void *arg3)
@@ -303,7 +319,14 @@ static void processing_thread_entry(void *arg1, void *arg2, void *arg3)
         while (runtime.running && acquisition_ring_pop(&sample)) {
             size_t expected_packed_words;
             size_t packed_words;
+            size_t packed_bytes;
+            uint8_t notification_payload[sizeof(sample_packet) + BLE_TIMESTAMP_HEADER_BYTES];
+            uint16_t notification_len;
             int err;
+
+            if (runtime.packet_sample_index == 0U) {
+                runtime.batch_start_timestamp_us = timebase_uptime_us32();
+            }
 
             sample_buffer[runtime.packet_sample_index] = sample;
             runtime.packet_sample_index++;
@@ -328,8 +351,18 @@ static void processing_thread_entry(void *arg1, void *arg2, void *arg3)
                 continue;
             }
 
-            err = imu_measurement_notify((const uint8_t *)sample_packet,
-                                         (uint16_t)(packed_words * sizeof(sample_packet[0])));
+            packed_bytes = packed_words * sizeof(sample_packet[0]);
+
+            sys_put_le32(runtime.batch_start_timestamp_us, notification_payload);
+
+            memcpy(&notification_payload[BLE_TIMESTAMP_HEADER_BYTES],
+                sample_packet,
+                packed_bytes);
+
+            notification_len = (uint16_t)(BLE_TIMESTAMP_HEADER_BYTES + packed_bytes);
+
+            err = imu_measurement_notify(notification_payload, notification_len);
+
             if (err != 0) {
                 runtime.notify_failures++;
                 runtime.packets_dropped++;
@@ -340,12 +373,12 @@ static void processing_thread_entry(void *arg1, void *arg2, void *arg3)
             } else {
                 runtime.packets_sent++;
                 runtime.ble_notification_count++;
-                runtime.ble_payload_byte_count +=
-                    (uint32_t)(packed_words * sizeof(sample_packet[0]));
+                runtime.ble_payload_byte_count += (uint32_t)notification_len;
                 runtime.ble_sample_count += (uint32_t)runtime.samples_per_notification;
             }
 
             runtime.packet_sample_index = 0U;
+            runtime.batch_start_timestamp_us = 0U;
         }
 
         now_ms = k_uptime_get();
