@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-export APP="$HOME/Desktop/apps/dev/rs-nexus-project/rs-nexus-ble/rs-nexus-ble-imu"
+export APP="$HOME/Desktop/apps/dev/rs-nexus-project/rs-nexus-ble/rs-nexus-ble-hdr-imu"
 export ZEPHYR_WORKSPACE="$HOME/Desktop/zephyr-main"
 export ZEPHYR_BASE="$ZEPHYR_WORKSPACE/zephyr"
 export ZEPHYR_SDK_INSTALL_DIR="$HOME/zephyr-sdk-1.0.1"
