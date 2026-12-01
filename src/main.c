@@ -47,6 +47,7 @@ int main(void)
 
     status_led_set_mode(STATUS_LED_MODE_DISCOVERY);
 
+    // initialises an aquistion and processing thread
     err = streamer_init(&streamer_config);
     if (err) {
         LOG_ERR("streamer_init failed: %d", err);
