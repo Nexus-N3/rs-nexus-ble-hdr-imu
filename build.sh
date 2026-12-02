@@ -10,4 +10,5 @@ west build -p always \
   "$APP" \
   --build-dir "$APP/build" \
   -- \
-  -DDTC_OVERLAY_FILE="$APP/boards/lsm6dso32.overlay"
+  -DDTC_OVERLAY_FILE="$APP/boards/lsm6dsv16x.overlay" \
+  -DHDR_I2C_TEST=ON

@@ -12,13 +12,21 @@ target_include_directories(app PRIVATE
     src/util
 )
 
-target_sources(app PRIVATE
-    src/main.c
-    src/ble/ble_services.c
-    src/ble/device_control_service.c
-    src/ble/imu_measurement_service.c
-    src/imu/imu.c
-    src/led/status_led.c
-    src/streaming/streamer.c
-    src/util/timebase.c
-)
+option(HDR_I2C_TEST "Build I2C sensor diagnostic" OFF)
+
+if(HDR_I2C_TEST)
+    target_sources(app PRIVATE
+        src/i2c_test.c
+    )
+else()
+    target_sources(app PRIVATE
+        src/main.c
+        src/ble/ble_services.c
+        src/ble/device_control_service.c
+        src/ble/imu_measurement_service.c
+        src/imu/imu.c
+        src/led/status_led.c
+        src/streaming/streamer.c
+        src/util/timebase.c
+    )
+endif()
