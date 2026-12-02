@@ -3,6 +3,7 @@
 #include <zephyr/drivers/i2c.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/util.h>
+#include <zephyr/sys/byteorder.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <errno.h>
@@ -55,7 +56,9 @@
 
 /* FIFO batching configuration */
 #define FIFO_BDR_XL_4000        0x0B
-#define FIFO_WATERMARK          32U
+//#define FIFO_WATERMARK          32U
+#define FIFO_WATERMARK          64U
+//#define FIFO_WATERMARK          128U 
 
 /* FIFO status flags */
 #define FIFO_STATUS_WTM         (1U << 7)
@@ -66,6 +69,12 @@
 /* FIFO data format */
 #define FIFO_ENTRY_SIZE         7U
 #define FIFO_TAG_ACCEL          0x02
+
+//#define FIFO_BATCH_SIZE         32U
+#define FIFO_BATCH_SIZE         64U
+//#define FIFO_BATCH_SIZE         128U
+#define FIFO_BATCH_BYTES        (FIFO_BATCH_SIZE * FIFO_ENTRY_SIZE)
+#define REPORT_INTERVAL_MS      1000U
 
 struct fifo_status {
     uint16_t level;
@@ -295,16 +304,19 @@ static int fifo_get_status(
     return 0;
 }
 
-static int fifo_read_sample(
+static int fifo_read_batch(
     const struct device *bus,
-    struct fifo_accel_sample *sample
+    struct fifo_accel_sample *samples,
+    uint16_t count,
+    uint32_t *invalid_tags
 )
 {
-    uint8_t data[FIFO_ENTRY_SIZE];
-    uint8_t tag;
+    uint8_t data[FIFO_BATCH_BYTES];
     int ret;
+    int valid_samples = 0;
 
-    if (sample == NULL) {
+    if (samples == NULL || invalid_tags == NULL ||
+        count == 0 || count > FIFO_BATCH_SIZE) {
         return -EINVAL;
     }
 
@@ -313,43 +325,184 @@ static int fifo_read_sample(
         SENSOR_ADDR,
         FIFO_DATA_OUT_TAG_REG,
         data,
-        sizeof(data)
+        count * FIFO_ENTRY_SIZE
     );
 
     if (ret != 0) {
         return ret;
     }
 
-    tag = data[0] >> 3;
+    for (uint16_t i = 0; i < count; i++) {
 
-    if (tag != FIFO_TAG_ACCEL) {
-        printk("Unexpected FIFO tag: 0x%02X\n", tag);
-        return -ENODATA;
+        const uint8_t *entry =
+            &data[i * FIFO_ENTRY_SIZE];
+
+        uint8_t tag = entry[0] >> 3;
+
+        if (tag != FIFO_TAG_ACCEL) {
+            (*invalid_tags)++;
+            continue;
+        }
+
+        samples[valid_samples].x =
+            (int16_t)sys_get_le16(&entry[1]);
+
+        samples[valid_samples].y =
+            (int16_t)sys_get_le16(&entry[3]);
+
+        samples[valid_samples].z =
+            (int16_t)sys_get_le16(&entry[5]);
+
+        valid_samples++;
     }
 
-    sample->x = (int16_t)(
-        (uint16_t)data[1] |
-        ((uint16_t)data[2] << 8)
-    );
+    return valid_samples;
+}
 
-    sample->y = (int16_t)(
-        (uint16_t)data[3] |
-        ((uint16_t)data[4] << 8)
-    );
+struct fifo_acquisition_stats {
+    uint32_t samples;
+    uint32_t batches;
+    uint32_t invalid_tags;
+    uint32_t read_errors;
+    uint32_t overrun_detections;
+    uint32_t full_detections;
 
-    sample->z = (int16_t)(
-        (uint16_t)data[5] |
-        ((uint16_t)data[6] << 8)
-    );
+    uint16_t max_fifo_level;
 
-    return 0;
+    uint64_t total_batch_us;
+    uint32_t max_batch_us;
+};
+
+static void fifo_acquisition_test(const struct device *bus)
+{
+    struct fifo_accel_sample samples[FIFO_BATCH_SIZE];
+    struct fifo_acquisition_stats stats = {0};
+
+    struct fifo_accel_sample last_sample = {0};
+
+    int64_t last_report_ms = k_uptime_get();
+
+    while (1) {
+
+        struct fifo_status status;
+
+        int ret = fifo_get_status(bus, &status);
+
+        if (ret != 0) {
+            stats.read_errors++;
+            k_sleep(K_MSEC(1));
+            continue;
+        }
+
+        /* Record maximum observed FIFO level */
+        if (status.level > stats.max_fifo_level) {
+            stats.max_fifo_level = status.level;
+        }
+
+        /* Record FIFO problems */
+        if (status.overrun || status.overrun_latched) {
+            stats.overrun_detections++;
+        }
+
+        if (status.full) {
+            stats.full_detections++;
+        }
+
+        /* Retrieve a batch when sufficient data is available */
+        if (status.level >= FIFO_BATCH_SIZE) {
+
+            uint32_t start_cycles = k_cycle_get_32();
+
+            ret = fifo_read_batch(
+                bus,
+                samples,
+                FIFO_BATCH_SIZE,
+                &stats.invalid_tags
+            );
+
+            uint32_t elapsed_cycles =
+                k_cycle_get_32() - start_cycles;
+
+            uint32_t elapsed_us =
+                k_cyc_to_us_floor32(elapsed_cycles);
+
+            if (ret < 0) {
+                stats.read_errors++;
+            } else {
+
+                stats.samples += (uint32_t)ret;
+                stats.batches++;
+
+                stats.total_batch_us += elapsed_us;
+
+                if (elapsed_us > stats.max_batch_us) {
+                    stats.max_batch_us = elapsed_us;
+                }
+
+                if (ret > 0) {
+                    last_sample = samples[ret - 1];
+                }
+            }
+
+        } else {
+            k_sleep(K_MSEC(1));
+        }
+
+        /* Report acquisition statistics once per second */
+        int64_t now_ms = k_uptime_get();
+
+        uint32_t elapsed_ms =
+            (uint32_t)(now_ms - last_report_ms);
+
+        if (elapsed_ms >= REPORT_INTERVAL_MS) {
+
+            uint32_t sample_rate =
+                (stats.samples * 1000U) / elapsed_ms;
+
+            uint32_t avg_batch_us = 0;
+
+            if (stats.batches > 0) {
+                avg_batch_us =
+                    stats.total_batch_us / stats.batches;
+            }
+
+            printk(
+                "Rate=%u Hz samples=%u batches=%u "
+                "fifo_max=%u avg_us=%u max_us=%u "
+                "overruns=%u full=%u errors=%u "
+                "invalid_tags=%u\n",
+
+                sample_rate,
+                stats.samples,
+                stats.batches,
+                stats.max_fifo_level,
+                avg_batch_us,
+                stats.max_batch_us,
+                stats.overrun_detections,
+                stats.full_detections,
+                stats.read_errors,
+                stats.invalid_tags
+            );
+
+            printk(
+                "Last sample: X=%d Y=%d Z=%d\n",
+                last_sample.x,
+                last_sample.y,
+                last_sample.z
+            );
+
+            stats = (struct fifo_acquisition_stats){0};
+
+            last_report_ms = now_ms;
+        }
+    }
 }
 
 int main(void)
 {
 
     k_sleep(K_SECONDS(5));
-    
+
     const struct device *bus = DEVICE_DT_GET(I2C_BUS_NODE);
     uint8_t id = 0;
     int ret;
@@ -394,45 +547,18 @@ int main(void)
 
     printk("FIFO configured successfully\n");
 
-    while (1) {
-        struct fifo_status status;
-        struct fifo_accel_sample sample;
+    ret = fifo_configure(bus);
 
-        ret = fifo_get_status(bus, &status);
-
-        if (ret != 0) {
-            printk("FIFO status read failed: %d\n", ret);
-            k_sleep(K_MSEC(100));
-            continue;
-        }
-
-        printk(
-            "FIFO: level=%u watermark=%u "
-            "overrun=%u full=%u latched=%u\n",
-            status.level,
-            status.watermark,
-            status.overrun,
-            status.full,
-            status.overrun_latched
-        );
-
-        if (status.level > 0) {
-            ret = fifo_read_sample(bus, &sample);
-
-            if (ret == 0) {
-                printk(
-                    "X: %d  Y: %d  Z: %d\n",
-                    sample.x,
-                    sample.y,
-                    sample.z
-                );
-            } else {
-                printk("FIFO read failed: %d\n", ret);
-            }
-        }
-
-        k_sleep(K_MSEC(10));
+    if (ret != 0) {
+        printk("FIFO configuration failed: %d\n", ret);
+        return 0;
     }
 
+    printk("FIFO configured successfully\n");
+
+    fifo_acquisition_test(bus);
+
     return 0;
+
+
 }
